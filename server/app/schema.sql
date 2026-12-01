@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS ft_traccar_group_links (  -- права на груп
     PRIMARY KEY (family_id, group_id, user_id)
 );
 
--- 1.9: учёт запросов к Яндекс Локатору по ключам (сутки лимита) и обновление старых точек
+-- 1.9: учёт запросов к Яндекс Локатору по ключам (сутки лимита)
 CREATE TABLE IF NOT EXISTS ft_locator_usage (
     key_id    text NOT NULL,              -- sha256 ключа (сам ключ в базе не хранится)
     day       date NOT NULL,
@@ -303,14 +303,14 @@ CREATE TABLE IF NOT EXISTS ft_locator_usage (
     requests  integer NOT NULL DEFAULT 0, -- все запросы (их считает Яндекс)
     wifi      integer NOT NULL DEFAULT 0,
     ip        integer NOT NULL DEFAULT 0,
-    refresh   integer NOT NULL DEFAULT 0, -- обновление старых точек перед концом суток
+    refresh   integer NOT NULL DEFAULT 0, -- история фоновых обновлений в 1.9.0
     found     integer NOT NULL DEFAULT 0, -- Яндекс вернул место
     rejected  integer NOT NULL DEFAULT 0, -- 403/429: ключ исчерпан или отключён
     errors    integer NOT NULL DEFAULT 0,
     last_at   timestamptz,
     PRIMARY KEY (key_id, day)
 );
-CREATE TABLE IF NOT EXISTS ft_locator_refresh (
+CREATE TABLE IF NOT EXISTS ft_locator_refresh ( -- история фоновых обновлений в 1.9.0
     day        date PRIMARY KEY,
     done_at    timestamptz NOT NULL,
     refreshed  integer NOT NULL DEFAULT 0,
