@@ -41,20 +41,19 @@
   {% set L = loc_stats %}
   {% if L.rows %}
   <div class="scroll"><table class="small">
-    <tr><th>Ключ</th><th>Сегодня</th><th>Осталось</th><th>Wi-Fi</th><th>IP</th><th>Обновление</th><th>Нашёл</th><th>Отказы</th><th>За 7 суток</th></tr>
+    <tr><th>Ключ</th><th>Сегодня</th><th>Осталось</th><th>Wi-Fi</th><th>IP</th><th>Нашёл</th><th>Отказы</th><th>За 7 суток</th></tr>
     {% for k in L.rows %}{% set t = k.today %}
     <tr>
       <td><code>{{ k.label }}</code></td>
       <td>{{ t.requests or 0 }} / {{ L.limit }}</td>
-      <td class="{{ 'warn' if k.left < L.reserve or t.rejected }}">{{ 'отклонён' if t.rejected else k.left }}</td>
-      <td>{{ t.wifi or 0 }}</td><td>{{ t.ip or 0 }}</td><td>{{ t.refresh or 0 }}</td><td>{{ t.found or 0 }}</td>
+      <td class="{{ 'warn' if not k.left or t.rejected }}">{{ 'отклонён' if t.rejected else k.left }}</td>
+      <td>{{ t.wifi or 0 }}</td><td>{{ t.ip or 0 }}</td><td>{{ t.found or 0 }}</td>
       <td>{{ (t.rejected or 0) + (t.errors or 0) }}</td>
       <td style="white-space: nowrap" title="{% for d, n in k.history %}{{ d.strftime('%d.%m') }}: {{ n }}&#10;{% endfor %}">{% for d, n in k.history %}<span style="display: inline-block; width: 6px; margin-right: 1px; vertical-align: bottom; background: currentColor; opacity: .55; height: {{ (2 + 16 * n / L.limit)|round|int if n else 1 }}px"></span>{% endfor %} {{ k.history|sum(attribute=1) }}</td>
     </tr>
     {% endfor %}
   </table></div>
-  <p class="hint">Лимит — {{ L.limit }} запросов на ключ в сутки (с полуночи по часовому поясу <code>{{ cfg.locator_day_tz }}</code>). Сначала тратится наименее израсходованный ключ; выбравший лимит или отклонённый Яндексом ключ до конца суток не используется. За {{ L.before }} минут до конца суток ({{ L.refresh_at.astimezone(cfg.tz).strftime('%H:%M') }}) остаток каждого ключа, кроме {{ L.reserve }} запросов, тратится на обновление самых старых мест по IP.
-  {% if L.last %}Последнее обновление: {{ L.last.day.strftime('%d.%m') }}, мест — {{ L.last.refreshed }}.{% endif %}
+  <p class="hint">Лимит — {{ L.limit }} запросов на ключ в сутки (с полуночи по часовому поясу <code>{{ cfg.locator_day_tz }}</code>). Сначала используется ключ с наибольшим остатком. Выбравший лимит или отклонённый Яндексом ключ до конца суток не используется.
   Мест по IP в базе: {{ L.cached }}{% if L.oldest %}, самое старое — {{ L.oldest.astimezone(cfg.tz).strftime('%d.%m.%Y %H:%M') }}{% endif %}.</p>
   {% else %}<p class="muted small">Ключи Локатора не заданы (<code>YANDEX_LOCATOR_KEYS</code>).</p>{% endif %}
 </div>
