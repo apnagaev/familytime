@@ -4,7 +4,7 @@
   1. известный адрес — таблица «IP или подсеть → координаты» из общих настроек, без запросов;
   2. те же точки Wi-Fi и тот же IP, что в прошлый раз — прошлое место, без запроса;
   3. Wi-Fi (+ IP) → Яндекс Локатор;
-  4. без Wi-Fi: место, которое агент узнал вместе с внешним адресом (ip-api.com), иначе
+  4. без Wi-Fi: место, которое агент узнал вместе с внешним адресом, иначе
      по внешнему IP на сервере — из кеша (30 дней), Яндекс Локатор по IP, служба GEOIP_URL;
      точность — город.
 Раньше всех — свежая точка GPS телефона (Traccar Client через FamilyTime) из той же сети.
@@ -129,10 +129,14 @@ def norm_bssid(v: str) -> str:
 
 def public_ip(ip: str) -> str:
     try:
-        a = ipaddress.ip_address(ip)
+        a = ipaddress.ip_address(ip.strip())
     except ValueError:
         return ""
-    return "" if (a.is_private or a.is_loopback or a.is_link_local or a.is_reserved) else str(a)
+    if isinstance(a, ipaddress.IPv6Address) and a.ipv4_mapped is not None:
+        a = a.ipv4_mapped
+    if not a.is_global or a.is_multicast or a.is_reserved:
+        return ""
+    return str(a).split("%", 1)[0]
 
 
 def build_request(wifi, ip: str) -> dict:
@@ -287,11 +291,14 @@ OPERATOR_FAIL_TTL = timedelta(hours=6)  # не узнали — не спраш�
 
 
 def operator_name(d: dict) -> str:
-    """Название провайдера из ответа ip-api.com (isp, иначе org, иначе as без номера)."""
-    for k in ("isp", "org", "operator", "provider"):
-        v = str(d.get(k) or "").strip()
-        if v:
-            return v[:80]
+    """Название провайдера из ответа ipwho.is или сервиса с плоскими полями."""
+    connection = d.get("connection")
+    for fields in (connection, d):
+        if isinstance(fields, dict):
+            for k in ("isp", "org", "operator", "provider"):
+                name = str(fields.get(k) or "").strip()
+                if name:
+                    return name[:80]
     asn = str(d.get("as") or "").strip()
     return re.sub(r"^AS\d+\s+", "", asn)[:80]
 
@@ -311,7 +318,7 @@ async def operator(http, cfg, conn, ip: str) -> str:
         r = await http.get(cfg.operator_url.replace("{ip}", ip), timeout=5,
                            headers={"User-Agent": "familytime/1.0"})
         d = r.json() if r.status_code == 200 else {}
-        if isinstance(d, dict) and d.get("status") != "fail":
+        if isinstance(d, dict) and d.get("status") != "fail" and d.get("success") is not False:
             name = operator_name(d)
     except (httpx.HTTPError, ValueError) as e:
         log.info("оператор для %s: %s", ip, e)
@@ -469,14 +476,14 @@ def jitter(lat: float, lon: float, radius: float, rnd: random.Random | None = No
     return lat + dlat, lon + dlon
 
 
-def osmand_params(dev, fix: Fix, body, ip: str, now: datetime, spread: bool = True,
+def osmand_params(dev, fix: Fix, body, ip: str, ext_ip: str, now: datetime, spread: bool = True,
                   operator: str = "") -> dict:
     """Параметры OsmAnd (https://www.traccar.org/osmand/).
 
     Имена wifi и cell у Traccar зарезервированы под формат «MAC,сигнал» — число точек идёт
     как wifiCount. ip не передаётся: его дописывает прокси перед Traccar. extip — внешний
-    адрес, который агент узнал сам (ip-api.com), localIP — адрес, с которого агент пришёл
-    на сервер. status — стандартный числовой атрибут Traccar, поэтому состояние сеанса — session.
+    адрес агента, localIP — адрес, с которого агент пришёл на сервер. status — стандартный
+    числовой атрибут Traccar, поэтому состояние сеанса — session.
     spread — разброс точки в пределах точности.
     """
     lat, lon = jitter(fix.lat, fix.lon, fix.accuracy) if spread else (fix.lat, fix.lon)
@@ -494,9 +501,8 @@ def osmand_params(dev, fix: Fix, body, ip: str, now: datetime, spread: bool = Tr
     }
     if fix.place:
         p["place"] = fix.place
-    ext = public_ip(body.ext_ip) or public_ip(ip)
-    if ext:
-        p["extip"] = ext
+    if ext_ip:
+        p["extip"] = ext_ip
     if ip:
         p["localIP"] = ip
     if operator:
@@ -514,11 +520,11 @@ def osmand_params(dev, fix: Fix, body, ip: str, now: datetime, spread: bool = Tr
     return p
 
 
-async def send_osmand(http, cfg, dev, fix: Fix, body, ip: str, now: datetime,
+async def send_osmand(http, cfg, dev, fix: Fix, body, ip: str, ext_ip: str, now: datetime,
                       spread: bool = True, operator: str = "") -> bool:
     try:
         r = await http.get(cfg.traccar_osmand_url + "/",
-                           params=osmand_params(dev, fix, body, ip, now, spread, operator),
+                           params=osmand_params(dev, fix, body, ip, ext_ip, now, spread, operator),
                            timeout=10)
         if r.status_code >= 400:
             log.warning("traccar osmand: HTTP %s", r.status_code)

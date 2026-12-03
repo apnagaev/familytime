@@ -317,6 +317,17 @@ def test_external_ip_sent_with_location(tmp_path):
     assert [b for p, b in cli.calls if p.endswith("/location")][-1]["ext_ip"] == "95.31.1.20"
 
 
+def test_external_ip_sent_when_provider_coordinates_are_invalid(tmp_path):
+    eng, clk, plat, cli = make(tmp_path)
+    eng.st.device = {**DEVICE, "ext_ip_url": "https://ipwho.is/"}
+    eng.st.token = "tok"
+    plat.ext = {"success": True, "ip": "95.31.1.20", "latitude": "unavailable", "longitude": 37.6}
+    eng.location(plat.session, plat.report, clk.t)
+    body = [b for p, b in cli.calls if p.endswith("/location")][-1]
+    assert body["ext_ip"] == "95.31.1.20"
+    assert body["ext_geo"] is None
+
+
 def test_helper_missing_in_restricted_logs_off(tmp_path):
     eng, clk, plat, cli = make(tmp_path)
     cli.limit = 0

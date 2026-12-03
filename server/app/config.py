@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
 
+DEFAULT_OPERATOR_URL = "https://ipwho.is/{ip}?fields=success,connection.isp,connection.org"
+DEFAULT_EXT_IP_URL = "https://ipwho.is/?fields=success,ip,latitude,longitude,city"
+
+
 def _list(name: str) -> list[str]:
     return [x.strip() for x in os.environ.get(name, "").replace(";", ",").split(",") if x.strip()]
 
@@ -39,9 +43,9 @@ class Config:
     locator_day_tz: str = "Europe/Moscow" # сутки лимита Локатора (с полуночи)
     # место по IP, когда Wi-Fi нет; {ip} подставляется; пусто — не использовать
     geoip_url: str = "http://ip-api.com/json/{ip}?fields=status,lat,lon,city"
-    operator_url: str = "http://ip-api.com/json/{ip}?fields=status,isp,org,as"
+    operator_url: str = DEFAULT_OPERATOR_URL
     # где агент узнаёт свой внешний адрес (и место по нему); пусто — не узнавать
-    ext_ip_url: str = "http://ip-api.com/json/?fields=status,query,lat,lon,city"
+    ext_ip_url: str = DEFAULT_EXT_IP_URL
     # пересылать точки Traccar Client, принятые на /osmand, сюда (по умолчанию TRACCAR_OSMAND_URL)
     osmand_forward_url: str = ""
     # имена сайта портала, на которых показывать «компанию» вместо «семьи»
@@ -86,10 +90,8 @@ class Config:
             locator_day_tz=os.environ.get("LOCATOR_DAY_TZ", "Europe/Moscow") or "Europe/Moscow",
             geoip_url=os.environ.get(
                 "GEOIP_URL", "http://ip-api.com/json/{ip}?fields=status,lat,lon,city"),
-            operator_url=os.environ.get(
-                "OPERATOR_URL", "http://ip-api.com/json/{ip}?fields=status,isp,org,as"),
-            ext_ip_url=os.environ.get(
-                "EXT_IP_URL", "http://ip-api.com/json/?fields=status,query,lat,lon,city"),
+            operator_url=os.environ.get("OPERATOR_URL", DEFAULT_OPERATOR_URL),
+            ext_ip_url=os.environ.get("EXT_IP_URL", DEFAULT_EXT_IP_URL),
             osmand_forward_url=os.environ.get("OSMAND_FORWARD_URL", "").rstrip("/"),
             company_hosts=[h for h in (norm_host(x) for x in _list("COMPANY_HOSTS")) if h],
             traccar_osmand_url=os.environ.get("TRACCAR_OSMAND_URL", "").rstrip("/"),

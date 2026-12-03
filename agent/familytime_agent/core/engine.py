@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -631,7 +632,7 @@ class Engine:
         self.update_thread.start()
 
     def external_ip(self, wall: float) -> dict:
-        """Внешний адрес компьютера и место по нему — у службы вроде ip-api.com, напрямую
+        """Внешний адрес компьютера и место по нему — у службы вроде ipwho.is, напрямую
         с компьютера. Не чаще раза в 5 минут; не вышло — последний известный."""
         url = self.dev.get("ext_ip_url")
         if not url:
@@ -643,14 +644,22 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             log.info("внешний адрес не получен: %s", e)
             return self.ext
-        ip = str(d.get("query") or d.get("ip") or "").strip()
-        if not ip or d.get("status") == "fail":
+        if not isinstance(d, dict) or d.get("status") == "fail" or d.get("success") is False:
+            return self.ext
+        try:
+            ip = str(ipaddress.ip_address(str(d.get("ip") or d.get("query") or "").strip()))
+        except ValueError:
             return self.ext
         geo = None
-        lat, lon = d.get("lat", d.get("latitude")), d.get("lon", d.get("longitude"))
-        if lat not in (None, "") and lon not in (None, ""):
-            geo = {"lat": float(lat), "lon": float(lon), "city": str(d.get("city") or "")[:60]}
-        self.ext = {"at": wall, "ip": ip[:64], "geo": geo}
+        try:
+            lat = float(d.get("lat", d.get("latitude")))
+            lon = float(d.get("lon", d.get("longitude")))
+        except (TypeError, ValueError):
+            pass
+        else:
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                geo = {"lat": lat, "lon": lon, "city": str(d.get("city") or "")[:60]}
+        self.ext = {"at": wall, "ip": ip, "geo": geo}
         return self.ext
 
     def location(self, sess: Session | None, report: dict | None, wall: float) -> None:
