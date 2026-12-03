@@ -181,7 +181,7 @@ def device_policy(cfg, dev, settings: dict, union: dict | None, caps=(), child_s
     }
 
 
-async def user_policy(conn, cfg, child, now_local: datetime) -> dict:
+async def user_policy(conn, cfg, child, now_local: datetime, caps=()) -> dict:
     """Политика ребёнка: лимит и остаток, тексты его семьи, его списки (версия), простой."""
     username = child["username"]
     st = await db.child_status(conn, username, now_local)
@@ -195,8 +195,6 @@ async def user_policy(conn, cfg, child, now_local: datetime) -> dict:
         "block_from": policy.fmt_time(rule.block_from),
         "block_to": policy.fmt_time(rule.block_to),
     }
-    if st["lock_until"]:
-        values["block_to"] = policy.fmt_time(_ceil_minute(st["lock_until"]).time())
     fam = await conn.fetchrow("SELECT messages, kind FROM ft_families WHERE id = $1",
                               child["family_id"])
     msgs = policy.family_messages(fam["messages"] if fam else None,
@@ -205,9 +203,16 @@ async def user_policy(conn, cfg, child, now_local: datetime) -> dict:
     eff = await lists.effective(conn, child)
     messages = {k: policy.render(msgs.get(k, ""), values)
                 for k in ("warn", "limit", "window", "block", "restricted")}
-    if st["lock_until"] and st["lock_message"]:
-        messages["block"] = policy.render(st["lock_message"], values)
-    return {
+    weekly_rules = {
+        str(wd): {
+            "limit": r.limit_minutes,
+            "from": policy.fmt_time(r.window_from) or None,
+            "to": policy.fmt_time(r.window_to) or None,
+            "block_from": policy.fmt_time(r.block_from) or None,
+            "block_to": policy.fmt_time(r.block_to) or None,
+        } for wd, r in st["rules"].items()
+    }
+    out = {
         "child": True,
         "name": child["display_name"],
         "day": st["day"].isoformat(),
@@ -223,16 +228,23 @@ async def user_policy(conn, cfg, child, now_local: datetime) -> dict:
         "idle_minutes": int(cs["idle_minutes"]),
         "warn_minutes": [int(x) for x in cs["warn_minutes"]],
         # на случай работы без связи: правила недели, бонусы не учитываются
-        "rules": lock_rules({
-            str(wd): {
-                "limit": r.limit_minutes,
-                "from": policy.fmt_time(r.window_from) or None,
-                "to": policy.fmt_time(r.window_to) or None,
-                "block_from": policy.fmt_time(r.block_from) or None,
-                "block_to": policy.fmt_time(r.block_to) or None,
-            } for wd, r in st["rules"].items()
-        }, now_local, st["lock_until"]),
+        "rules": weekly_rules,
     }
+    lock_until = st["lock_until"]
+    if lock_until:
+        manual_message = policy.render(st["lock_message"] or msgs["block"], {
+            **values, "block_to": policy.fmt_time(_ceil_minute(lock_until).time()),
+        })
+    if "admin_access" in caps:
+        if lock_until:
+            out.update(lock_until=lock_until.timestamp(), lock_message=manual_message)
+        if st["admin_access_until"]:
+            out.update(admin_access_until=st["admin_access_until"].timestamp(),
+                       mode="admin_access", reason=None)
+    elif lock_until:
+        messages["block"] = manual_message
+        lock_rules(weekly_rules, now_local, lock_until)
+    return out
 
 
 def _ceil_minute(dt: datetime) -> datetime:
@@ -392,7 +404,7 @@ async def heartbeat(body: HeartbeatIn, request: Request, dev=Depends(current_dev
         if dev["mode"] == "control":
             for u in sorted(users):
                 child_name = logins.get(u)
-                policies[u] = await user_policy(conn, cfg, kids[child_name], now_local) \
+                policies[u] = await user_policy(conn, cfg, kids[child_name], now_local, body.caps) \
                     if child_name else {"child": False, "mode": "none"}
         dev = await conn.fetchrow("SELECT * FROM ft_devices WHERE id = $1", dev["id"])
         union = None if "userlists" in body.caps \

@@ -32,6 +32,9 @@ h2 { font-size: 18px; margin: 0 0 12px; }
 .small { font-size: 14px; }
 .big { font-size: 34px; font-weight: 700; letter-spacing: -0.5px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.list-filter, .pagination { margin-bottom: 16px; }
+.list-filter input { flex: 1 1 210px; min-width: 0; }
+.child-actions { display: grid; justify-items: start; gap: 8px; margin-top: 12px; }
 .spread { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px;
   background: var(--accent-soft); color: var(--accent); }
@@ -59,7 +62,7 @@ th { font-size: 13px; color: var(--muted); font-weight: 500; }
 td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 input, select, textarea, button { font: inherit; color: inherit; }
-input[type=text], input[type=number], input[type=time], select, textarea {
+input[type=text], input[type=search], input[type=number], input[type=time], select, textarea {
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
 input[type=number] { width: 84px; }
 textarea { width: 100%; min-height: 110px; }

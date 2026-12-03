@@ -104,7 +104,8 @@ def fmt_minutes(seconds) -> str:
     return f"{m} мин"
 
 
-def evaluate(policy: dict, now_local: datetime, pending_counted_today: int) -> dict:
+def evaluate(policy: dict, now_local: datetime, pending_counted_today: int,
+             server_now: float | None = None) -> dict:
     """Режим ребёнка сейчас по последней политике сервера и неотправленному времени.
 
     Если политика за прошлый день (не было связи после полуночи) — берётся правило недели без бонусов.
@@ -119,7 +120,9 @@ def evaluate(policy: dict, now_local: datetime, pending_counted_today: int) -> d
         limit = None if lim is None else int(lim) * 60
         counted = pending_counted_today
     remaining = None if limit is None else max(0, limit - counted)
-    if in_block(rule, now_local.time()):
+    if server_now is not None and (policy.get("lock_until") or 0) > server_now:
+        mode, reason = "blocked", "manual"
+    elif in_block(rule, now_local.time()):
         mode, reason = "blocked", "block"
     elif not in_window(rule, now_local.time()):
         mode, reason = "restricted", "window"

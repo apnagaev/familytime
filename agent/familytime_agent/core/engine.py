@@ -290,9 +290,18 @@ class Engine:
         user = sess.user if sess else ""
         pol = self.st.users.get(user) if user else None
         if sess and dev["mode"] == "control" and pol and pol.get("child"):
-            rules_ = self.rules_for(user, pol)       # сайты, программы, простой — этого ребёнка
-            self.account(sess, report, dt, wall, rules_)
-            self.enforce(sess, report, wall, mono, pol, rules_, directive)
+            server_now = wall + self.st.server_offset
+            access_until = pol.get("admin_access_until") or 0
+            if access_until > server_now:
+                self.mode_by_user[user] = directive["mode"] = "admin_access"
+                self.clear_session_browser_policy(sess.id, user, sess.domain)
+                self.close_seen.clear()
+                self.notify = self.close_browsers = None
+                self.last_current = {}
+            else:
+                rules_ = self.rules_for(user, pol)   # сайты, программы, простой — этого ребёнка
+                self.account(sess, report, min(dt, server_now - access_until), wall, rules_)
+                self.enforce(sess, report, wall, mono, pol, rules_, directive)
         elif sess and (pol is not None or dev["mode"] != "control"):
             # не ребёнок (или компьютер «только локация») — снять всё, что агент мог оставить:
             # запреты сайтов, «только учёба», отключённые инкогнито и гостевой режим
@@ -390,7 +399,8 @@ class Engine:
 
     def enforce(self, sess, report, wall, mono, pol, dev, directive) -> None:
         user = sess.user
-        ev = rules.evaluate(pol, self.now_local(wall), self.pending_counted(user, wall))
+        ev = rules.evaluate(pol, self.now_local(wall), self.pending_counted(user, wall),
+                            wall + self.st.server_offset)
         prev = self.mode_by_user.get(user)
         self.mode_by_user[user] = ev["mode"]
         directive.update(mode=ev["mode"], remaining=ev["remaining"], reason=ev["reason"])
@@ -414,7 +424,8 @@ class Engine:
         if ev["mode"] == "blocked":
             if prev != "blocked":
                 log.info("%s: время блокировки — компьютер заблокирован", user)
-            directive["block"] = {"message": msgs.get("block", "")}
+            directive["block"] = {"message": pol.get("lock_message", "") if ev["reason"] == "manual"
+                                  else msgs.get("block", "")}
             self.set_browsers(sess, True, dev)
             self.lock(sess, mono, directive, "время блокировки")
             return
@@ -504,19 +515,23 @@ class Engine:
         except Exception as e:  # noqa: BLE001
             log.warning("политики браузеров: %s", e)
 
+    def clear_session_browser_policy(self, sid: int, user: str, domain: str) -> None:
+        key = (sid, user)
+        if self.browser_policy.get(key) == "cleared":
+            return
+        try:
+            self.p.clear_browser_policy(sid, user, domain)
+            self.browser_policy[key] = "cleared"
+        except Exception as e:  # noqa: BLE001
+            log.warning("политики браузеров: %s", e)
+
     def release_all(self, sess: Session) -> None:
         """Снимает политики браузеров у текущего пользователя (один раз за запуск службы — это
         чистит и то, что осталось с прошлых запусков) и у всех, кому агент их ставил."""
         keys = {(sess.id, sess.user): sess.domain}
         keys.update({k: "" for k in self.browser_policy if k not in keys})
         for (sid, user), domain in keys.items():
-            if self.browser_policy.get((sid, user)) == "cleared":
-                continue
-            try:
-                self.p.clear_browser_policy(sid, user, domain)
-                self.browser_policy[(sid, user)] = "cleared"
-            except Exception as e:  # noqa: BLE001
-                log.warning("политики браузеров: %s", e)
+            self.clear_session_browser_policy(sid, user, domain)
 
     # ---------- сервер ----------
 
@@ -555,7 +570,7 @@ class Engine:
             "session": sess.state if sess else "none", "user": sess.user if sess else "",
             "current": self.last_current if sess else None,
             "samples": [{k: v for k, v in s.items() if k != "free"} for s in batch["samples"]],
-            "caps": ["lists", "userlists", "update"],
+            "caps": ["lists", "userlists", "update", "admin_access"],
         }
         t0 = self.clock()
         try:

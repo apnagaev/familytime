@@ -192,6 +192,8 @@ ALTER TABLE ft_phone_fixes ADD COLUMN IF NOT EXISTS place text NOT NULL DEFAULT 
 ALTER TABLE ft_children ADD COLUMN IF NOT EXISTS lock_until timestamptz;
 ALTER TABLE ft_children ADD COLUMN IF NOT EXISTS lock_message text NOT NULL DEFAULT '';
 ALTER TABLE ft_children ADD COLUMN IF NOT EXISTS lock_by text NOT NULL DEFAULT '';
+ALTER TABLE ft_children ADD COLUMN IF NOT EXISTS admin_access_until timestamptz;
+ALTER TABLE ft_children ADD COLUMN IF NOT EXISTS admin_access_by text NOT NULL DEFAULT '';
 
 -- 1.4: установка вне домена — пакет агента на сервере и коды установки
 CREATE TABLE IF NOT EXISTS ft_agent_packages (

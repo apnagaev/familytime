@@ -6,13 +6,14 @@ import os
 import random
 import re
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import asyncpg
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import lists, locator
+from app import lists, locator, portal
 from app.config import Config
 from app.main import create_app
 
@@ -77,6 +78,96 @@ def login(c, user, admin=False, parent=True, host="kids.example.com"):
 def enroll(c, name="pc.example.local"):
     tok = c.post("/api/agent/enroll", json={"hostname": name, "secret": "enroll"}).json()["token"]
     return {"Authorization": f"Bearer {tok}"}
+
+
+@pytest.mark.parametrize(("choice", "deadline"), [
+    ("30", "2026-12-03 23:45"), ("60", "2026-12-04 00:15"),
+    ("120", "2026-12-04 01:15"), ("eod", "2026-12-04 00:00"),
+    ("morning", "2026-12-04 07:00"),
+])
+def test_admin_access_deadlines(choice, deadline):
+    now = datetime(2026, 12, 3, 23, 15, tzinfo=ZoneInfo("Europe/Moscow"))
+    assert portal.lock_until_from(choice, "", now).strftime("%Y-%m-%d %H:%M") == deadline
+
+
+def test_admin_access_before_seven_ends_today():
+    now = datetime(2026, 12, 3, 6, 15, tzinfo=ZoneInfo("Europe/Moscow"))
+    assert portal.lock_until_from("morning", "", now) == now.replace(hour=7, minute=0)
+
+
+def test_temporary_admin_access_and_legacy_agent(env):
+    c, _ = env
+    parent = login(c, "papa")
+    c.post("/children", data={"username": "ivan", "csrf": parent})
+    endpoint = "/child/ivan/admin-access"
+    assert endpoint not in c.get("/child/ivan").text
+    assert c.post(endpoint, data={"csrf": parent, "until": "30"}).status_code == 403
+
+    admin = login(c, "root", admin=True)
+    assert c.post(endpoint, data={"until": "30"}).status_code == 403
+    c.post("/child/ivan/lock", data={"until": "120", "csrf": admin})
+    original_lock = run_sql("SELECT lock_until FROM ft_children", fetch=True)[0]["lock_until"]
+    h = enroll(c)
+    before = datetime.now(timezone.utc).timestamp()
+    r = c.post(endpoint, data={"until": "30", "csrf": admin,
+                               "ret": "/dashboard?q=ivan&per_page=25&page=1"},
+               follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/dashboard?q=ivan&per_page=25&page=1&")
+    assert "Завершить админ-доступ" in c.get("/child/ivan").text
+
+    def heartbeat(caps):
+        body = {"seq": 0, "user": "ivan", "session": "locked", "caps": caps}
+        return c.post("/api/agent/heartbeat", headers=h, json=body).json()["users"]["ivan"]
+
+    active = heartbeat(["userlists", "admin_access"])
+    assert active["mode"] == "admin_access"
+    assert before + 1799 <= active["admin_access_until"] <= before + 1805
+    assert active["lock_until"] == original_lock.timestamp()
+    legacy = heartbeat(["userlists"])
+    assert "admin_access_until" not in legacy and legacy["reason"] == "manual"
+
+    c.post(endpoint, data={"until": "stop", "csrf": admin})
+    restored = heartbeat(["userlists", "admin_access"])
+    assert restored["reason"] == "manual" and restored["lock_until"] == active["lock_until"]
+    assert restored["limit_seconds"] == active["limit_seconds"]
+    c.post(endpoint, data={"until": "60", "csrf": admin})
+    run_sql("UPDATE ft_children SET admin_access_until = now() - interval '1 second'")
+    assert "admin_access_until" not in heartbeat(["admin_access"])
+    c.post(endpoint, data={"until": "60", "csrf": admin})
+    c.post("/child/ivan/lock", data={"until": "30", "csrf": admin})
+    assert heartbeat(["admin_access"])["reason"] == "manual"
+
+
+def test_list_search_and_pagination(env):
+    c, _ = env
+    token = login(c, "papa")
+    c.post("/children", data={"username": "child00", "display_name": "Участник 00", "csrf": token})
+    run_sql("""INSERT INTO ft_children (username, display_name, family_id)
+               SELECT 'child' || lpad(i::text, 2, '0'), 'Участник ' || lpad(i::text, 2, '0'),
+                      (SELECT family_id FROM ft_children WHERE username = 'child00')
+               FROM generate_series(1, 11) i""")
+    run_sql("INSERT INTO ft_children (username, display_name) VALUES ('hidden', 'Участник (чужой)')")
+    run_sql("""INSERT INTO ft_devices (hostname, token_hash, family_id)
+               SELECT 'laptop-' || lpad(i::text, 2, '0'), 'test-' || i,
+                      (SELECT family_id FROM ft_children WHERE username = 'child00')
+               FROM generate_series(1, 11) i""")
+    run_sql("INSERT INTO ft_devices (hostname, token_hash) VALUES ('laptop-hidden', 'test-hidden')")
+    for path, query, first, last in (
+        ("/dashboard", "УЧАСТНИК", "Участник 00", "Участник 11"),
+        ("/devices", "LAPTOP", "laptop-01", "laptop-11"),
+    ):
+        params = {"q": query, "per_page": 10}
+        first_page = c.get(path, params=params).text
+        assert first in first_page and last not in first_page and 'rel="next"' in first_page
+        second_page = c.get(path, params={**params, "page": 2}).text
+        assert first not in second_page and last in second_page and 'rel="prev"' in second_page
+        assert "laptop-hidden" not in second_page and "(чужой)" not in second_page
+        larger_page = c.get(path, params={**params, "per_page": 25}).text
+        assert first in larger_page and last in larger_page and 'rel="next"' not in larger_page
+
+    card = c.get("/child/child00").text
+    assert all(f"+{minutes} мин" in card for minutes in (15, 30, 60))
+    assert "Хватит на сегодня" in card and "Заблокировать" in card
 
 
 def test_block_time(env):

@@ -2,6 +2,8 @@
 {% import "_macros.html" as m with context %}
 {% block content %}
 <div class="spread"><h1>Дети</h1>{% if pending %}<a class="btn" href="/requests">Запросы времени: {{ pending }}</a>{% endif %}</div>
+{{ m.list_filter(listing, 'Имя, логин или семья') }}
+{% if not rows %}<p class="card muted">{{ 'Дети по этому запросу не найдены.' if listing.q else 'Детей пока нет.' }}</p>{% endif %}
 <div class="grid">
 {% for v in rows %}
   <div class="card">
@@ -13,29 +15,15 @@
     <div class="muted small">из {{ fmt(v.st.limit_seconds) }}{% if v.st.bonus_minutes %} (с учётом {{ '%+d'|format(v.st.bonus_minutes) }} мин){% endif %} · учёба {{ fmt(v.st.free_seconds) }}</div>
     {{ m.meter(v.st, v.pct) }}
     {{ m.presence_line(v.presence) }}
-    <div class="row" style="margin-top: 12px">
-      {% for add in (15, 30, 60) %}
-      <form class="inline" method="post" action="/child/{{ v.child.username }}/bonus">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="/dashboard">
-        <input type="hidden" name="minutes" value="{{ add }}"><button class="ghost">+{{ add }}</button>
-      </form>
-      {% endfor %}
-      {% if v.stop %}
-      <form class="inline" method="post" action="/child/{{ v.child.username }}/bonus/{{ v.stop.id }}/delete">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="/dashboard">
-        <button>Вернуть время ({{ -v.stop.minutes }} мин)</button>
-      </form>
-      {% else %}
-      <form class="inline" method="post" action="/child/{{ v.child.username }}/bonus" onsubmit="return confirm('Закончить время на сегодня? Отменить можно кнопкой «Вернуть время».')">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="/dashboard">
-        <input type="hidden" name="minutes" value="0"><button class="danger">Хватит на сегодня</button>
-      </form>
-      {% endif %}
+    <div class="child-actions">
+      {{ m.time_actions(v.child, v.stop, listing.current) }}
+      {{ m.lock_form(v.child, v.st, listing.current) }}
+      {{ m.admin_access_form(v.child, v.st, listing.current) }}
     </div>
-    <div class="row" style="margin-top: 8px">{{ m.lock_form(v.child, v.st, '/dashboard') }}</div>
   </div>
 {% endfor %}
 </div>
+{{ m.pagination(listing) }}
 
 <div class="card">
   <h2>Добавить ребёнка</h2>

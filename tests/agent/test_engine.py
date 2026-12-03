@@ -116,7 +116,7 @@ class FakeClient:
                           if k not in ("edu_apps", "edu_domains", "blocked_apps",
                                        "restricted_domains")}
                 device["lists_version"] = self.lists_version
-            assert body.get("caps") == ["lists", "userlists", "update"]
+            assert body.get("caps") == ["lists", "userlists", "update", "admin_access"]
             out = {"server_time": self.clock(), "utc_offset": 10800, "device": device,
                    "users": {"ivan": policy(self.server_counted, self.limit)}}
             if self.update:
@@ -266,6 +266,39 @@ def test_block_time_locks_child(tmp_path):
     clk.t += 8 * 3600                                  # 07:45
     run(eng, clk, 5)
     assert plat.directive["mode"] == "normal" and not plat.directive.get("lock")
+
+
+def test_admin_access_expires_offline_after_agent_restart(tmp_path):
+    eng, clk, plat, cli = make(tmp_path)
+    run(eng, clk, 5)
+    cli.fail = True
+    overnight = {str(i): {"limit": 0, "block_from": "22:30", "block_to": "07:00"} for i in range(7)}
+    clk.adv(11 * 3600)
+    end = clk.wall() + 30
+    eng.st.users["ivan"] = {
+        **policy(0, 0, overnight), "admin_access_until": end,
+        "lock_until": end + 10, "lock_message": "Ручная блокировка",
+    }
+    eng.save()
+    eng = Engine(eng.cfg, eng.store, plat, cli, clock=clk.wall, mono=clk.mono)
+    run(eng, clk, 25)
+    assert plat.directive["mode"] == "admin_access"
+    assert not plat.directive.get("lock")
+    assert not plat.killed and not eng.st.pending
+    assert plat.cleared == ["ivan"]
+
+    eng.st.device = {**DEVICE, "lost": {"on": True, "lock": True, "message": "Верните"}}
+    eng.step()
+    assert plat.directive["lock"] and plat.directive["lost"]["message"] == "Верните"
+    eng.st.device = DEVICE
+
+    run(eng, clk, 5)
+    assert plat.directive["mode"] == "blocked" and plat.directive["lock"]
+    assert plat.directive["reason"] == "manual"
+    assert plat.directive["block"]["message"] == "Ручная блокировка"
+    assert not eng.st.pending and plat.policy_calls[-1] is not None
+    run(eng, clk, 10)
+    assert plat.directive["reason"] == "block"
 
 
 def test_external_ip_sent_with_location(tmp_path):

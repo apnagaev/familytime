@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from uuid import UUID
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
@@ -24,6 +24,9 @@ from . import auth, db, lists, locator, policy, requests_logic
 router = APIRouter()
 log = logging.getLogger("familytime.portal")
 TEMPLATE_DIR = str(Path(__file__).with_name("templates"))
+LOCK_CHOICES = {"30": "на 30 мин", "60": "на 1 ч", "120": "на 2 ч", "eod": "до конца суток",
+                "morning": "до 7:00 утра"}
+PAGE_SIZES = (10, 25, 50, 100)
 
 # «компания»: те же страницы, другие слова. Замена делается в тексте шаблонов при загрузке,
 # поэтому данные пользователей (имена, сайты), подставленные в шаблон, не затрагиваются.
@@ -75,8 +78,7 @@ def _templates(loader=None) -> Jinja2Templates:
     t.env.globals.update(
         fmt=policy.fmt_minutes, fmt_time=policy.fmt_time, WEEKDAYS=policy.WEEKDAYS,
         WEEKDAYS_SHORT=policy.WEEKDAYS_SHORT, vtuple=_vtuple,
-        LOCK_CHOICES={"30": "на 30 мин", "60": "на 1 ч", "120": "на 2 ч", "eod": "до конца дня",
-                      "morning": "до 7:00 утра"})
+        LOCK_CHOICES=LOCK_CHOICES, PAGE_SIZES=PAGE_SIZES)
     return t
 
 
@@ -178,6 +180,34 @@ def back(url: str, ok: str = "", err: str = "") -> RedirectResponse:
     return RedirectResponse(url + (("&" if "?" in url else "?") + q if q else ""), 303)
 
 
+def list_return(ret: str, path: str, fallback: str) -> str:
+    return ret if ret == path or ret.startswith(path + "?") else fallback
+
+
+def paginate(rows, search_fields, q: str, number: int, per_page: int, path: str):
+    q = q.strip()[:100]
+    search = q.casefold()
+    if search:
+        rows = [r for r in rows if any(search in str(value).casefold()
+                                      for value in search_fields(r) if value is not None)]
+    if per_page not in PAGE_SIZES:
+        per_page = PAGE_SIZES[0]
+    total = len(rows)
+    pages = max(1, (total + per_page - 1) // per_page)
+    number = max(1, min(pages, number))
+    start = (number - 1) * per_page
+
+    def url(n: int) -> str:
+        params = {"q": q, "per_page": per_page, "page": n}
+        return path + "?" + urlencode({k: v for k, v in params.items() if v})
+
+    return rows[start:start + per_page], dict(
+        q=q, number=number, per_page=per_page, pages=pages, total=total,
+        start=start + 1, end=min(start + per_page, total), path=path, current=url(number),
+        prev=url(number - 1) if number > 1 else None,
+        next=url(number + 1) if number < pages else None)
+
+
 def norm_login(v: str) -> str:
     """Логин: DOMAIN\\login → login, нижний регистр. Почта в логине не обрезается."""
     v = (v or "").strip().lower().split("\\")[-1]
@@ -199,17 +229,10 @@ def parse_limit(v: str) -> int | None:
     return max(0, min(24 * 60, int(v)))
 
 
-async def child_view(conn, request: Request, child) -> dict:
-    nl = now_local(request)
+async def child_summary(conn, child, nl: datetime) -> dict:
     username = child["username"]
     st = await db.child_status(conn, username, nl)
-    hist = await db.usage_history(conn, username, 14, nl.date())
-    peak = max([r["counted"] + r["free"] for r in hist] + [st["limit_seconds"] or 0, 3600])
-    top_day = await db.top_activity(conn, username, nl.date(), nl.date())
-    top_week = await db.top_activity(conn, username, nl.date() - timedelta(days=6), nl.date())
     pres = await db.presence(conn, username)
-    reqs = await conn.fetch(
-        "SELECT * FROM ft_requests WHERE username = $1 ORDER BY created_at DESC LIMIT 5", username)
     bonuses = await conn.fetch(
         "SELECT * FROM ft_bonus WHERE username = $1 AND day = $2 ORDER BY created_at", username,
         nl.date())
@@ -219,9 +242,21 @@ async def child_view(conn, request: Request, child) -> dict:
     elif st["limit_seconds"] == 0:
         pct = 100
     stop = next((b for b in reversed(bonuses) if b["reason"] == STOP_REASON), None)
-    return dict(child=child, st=st, hist=hist, peak=peak, top_day=top_day, top_week=top_week,
-                presence=pres, reqs=reqs, bonuses=bonuses, stop=stop, pct=pct, today=nl.date(),
-                now=nl)
+    return dict(child=child, st=st, presence=pres, bonuses=bonuses, stop=stop, pct=pct,
+                today=nl.date(), now=nl)
+
+
+async def child_view(conn, request: Request, child) -> dict:
+    nl = now_local(request)
+    username, today = child["username"], nl.date()
+    summary = await child_summary(conn, child, nl)
+    hist = await db.usage_history(conn, username, 14, today)
+    peak = max([r["counted"] + r["free"] for r in hist] + [summary["st"]["limit_seconds"] or 0, 3600])
+    top_day = await db.top_activity(conn, username, today, today)
+    top_week = await db.top_activity(conn, username, today - timedelta(days=6), today)
+    reqs = await conn.fetch(
+        "SELECT * FROM ft_requests WHERE username = $1 ORDER BY created_at DESC LIMIT 5", username)
+    return dict(summary, hist=hist, peak=peak, top_day=top_day, top_week=top_week, reqs=reqs)
 
 
 # ---------- вход ----------
@@ -314,19 +349,25 @@ async def me_request(request: Request, minutes: int = Form(...), reason: str = F
 # ---------- родитель: дети ----------
 
 @router.get("/dashboard")
-async def dashboard(request: Request):
+async def dashboard(request: Request, q: str = "", number: int = Query(1, alias="page"),
+                    per_page: int = PAGE_SIZES[0]):
     u = need_parent(request)
     async with request.app.state.pool.acquire() as conn:
         fams = await list_scope(conn, u, request)
         families = await db.list_families(conn, fams)
         fam_names = {f["id"]: f["name"] for f in families}
-        rows = [await child_view(conn, request, c)
-                for c in await db.list_children(conn, families=fams)]
+        children, listing = paginate(
+            await db.list_children(conn, families=fams),
+            lambda c: (c["display_name"], c["username"], fam_names.get(c["family_id"]),
+                       *(c["aliases"] or [])),
+            q, number, per_page, "/dashboard")
+        nl = now_local(request)
+        rows = [await child_summary(conn, c, nl) for c in children]
         pending = await conn.fetchval(
             """SELECT count(*) FROM ft_requests r JOIN ft_children c USING (username)
                WHERE r.status = 'pending' AND c.family_id = ANY($1::bigint[])""", fams)
     return page(request, "dashboard.html", u, rows=rows, pending=pending, families=families,
-                fam_names=fam_names)
+                fam_names=fam_names, listing=listing)
 
 
 @router.post("/children")
@@ -413,6 +454,7 @@ async def child_bonus(request: Request, username: str, minutes: int = Form(...),
                       reason: str = Form(""), csrf: str = Form(""), ret: str = Form("")):
     u = need_parent(request)
     auth.check_csrf(request, u, csrf)
+    url = list_return(ret, "/dashboard", f"/child/{username}")
     minutes = max(-24 * 60, min(24 * 60, minutes))
     async with request.app.state.pool.acquire() as conn:
         await child_access(conn, u, username)
@@ -423,11 +465,11 @@ async def child_bonus(request: Request, username: str, minutes: int = Form(...),
                 minutes = -((st["remaining_seconds"] + 59) // 60)
                 reason = STOP_REASON
             else:
-                return back(ret or f"/child/{username}", ok="Время уже закончилось")
+                return back(url, ok="Время уже закончилось")
         await db.add_bonus(conn, username, now_local(request).date(), minutes, reason.strip(),
                            u.username)
     word = f"+{minutes}" if minutes > 0 else str(minutes)
-    return back(ret if ret.startswith("/") else f"/child/{username}", ok=f"Сегодня {word} мин")
+    return back(url, ok=f"Сегодня {word} мин")
 
 
 def lock_until_from(choice: str, at: str, nl: datetime) -> datetime | None:
@@ -440,7 +482,8 @@ def lock_until_from(choice: str, at: str, nl: datetime) -> datetime | None:
         until = nl.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
         return until if until > nl else until + timedelta(days=1)
     if choice.isdigit():
-        return nl + timedelta(minutes=max(1, min(24 * 60, int(choice))))
+        minutes = max(1, min(24 * 60, int(choice)))
+        return (nl.astimezone(timezone.utc) + timedelta(minutes=minutes)).astimezone(nl.tzinfo)
     midnight = nl.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     if choice == "eod":
         return midnight
@@ -456,7 +499,7 @@ async def child_lock(request: Request, username: str, until: str = Form(""), at:
     """Заблокировать компьютер прямо сейчас; снимается само во время снятия."""
     u = need_parent(request)
     auth.check_csrf(request, u, csrf)
-    url = ret if ret.startswith("/") else f"/child/{username}"
+    url = list_return(ret, "/dashboard", f"/child/{username}")
     nl = now_local(request)
     end = lock_until_from(until, at.strip(), nl)
     if not end:
@@ -465,7 +508,8 @@ async def child_lock(request: Request, username: str, until: str = Form(""), at:
     async with request.app.state.pool.acquire() as conn:
         await child_access(conn, u, username)
         await conn.execute(
-            "UPDATE ft_children SET lock_until = $2, lock_message = $3, lock_by = $4 "
+            "UPDATE ft_children SET lock_until = $2, lock_message = $3, lock_by = $4, "
+            "admin_access_until = NULL, admin_access_by = '' "
             "WHERE username = $1", username, end, message.strip()[:500], u.username)
     when = policy.fmt_time(end.time()) + ("" if end.date() == nl.date() else " завтра")
     return back(url, ok=f"Заблокировано до {when}. Компьютер заблокируется в течение минуты")
@@ -480,8 +524,32 @@ async def child_unlock(request: Request, username: str, csrf: str = Form(""),
         await child_access(conn, u, username)
         await conn.execute("UPDATE ft_children SET lock_until = NULL WHERE username = $1",
                            username)
-    return back(ret if ret.startswith("/") else f"/child/{username}",
+    return back(list_return(ret, "/dashboard", f"/child/{username}"),
                 ok="Блокировка снята, компьютер разблокируется в течение минуты")
+
+
+@router.post("/child/{username}/admin-access")
+async def child_admin_access(request: Request, username: str, until: str = Form(""),
+                             csrf: str = Form(""), ret: str = Form("")):
+    u = need_admin(request)
+    auth.check_csrf(request, u, csrf)
+    url = list_return(ret, "/dashboard", f"/child/{username}")
+    nl = now_local(request)
+    if until not in LOCK_CHOICES and until != "stop":
+        return back(url, err="Выберите срок административного доступа")
+    end = None if until == "stop" else lock_until_from(until, "", nl)
+    async with request.app.state.pool.acquire() as conn:
+        await child_access(conn, u, username)
+        changed = await conn.fetchval(
+            """UPDATE ft_children SET admin_access_until = $2, admin_access_by = $3
+               WHERE username = $1 AND (enabled OR $2::timestamptz IS NULL) RETURNING username""",
+            username, end, u.username if end else "")
+    if not changed:
+        return back(url, err="Сначала включите контроль для этого ребёнка")
+    if end is None:
+        return back(url, ok="Административный доступ завершён. Агент получит команду в течение минуты")
+    when = end.strftime("%d.%m в %H:%M")
+    return back(url, ok=f"Административный доступ до {when}. Агент получит команду в течение минуты")
 
 
 @router.post("/child/{username}/bonus/{bonus_id}/delete")
@@ -495,7 +563,7 @@ async def child_bonus_delete(request: Request, username: str, bonus_id: int, csr
         r = await conn.fetchrow(
             "DELETE FROM ft_bonus WHERE id = $1 AND username = $2 AND day = $3 RETURNING minutes",
             bonus_id, username, now_local(request).date())
-    url = ret if ret.startswith("/") else f"/child/{username}"
+    url = list_return(ret, "/dashboard", f"/child/{username}")
     if not r:
         return back(url, err="Корректировка не найдена или уже не сегодняшняя")
     return back(url, ok=f"Отменено: {r['minutes']:+d} мин")
@@ -934,7 +1002,8 @@ async def device_access(conn, u: auth.User, dev_id: UUID):
 
 
 @router.get("/devices")
-async def devices_page(request: Request):
+async def devices_page(request: Request, q: str = "", number: int = Query(1, alias="page"),
+                       per_page: int = PAGE_SIZES[0]):
     u = need_parent(request)
     async with request.app.state.pool.acquire() as conn:
         fams = await list_scope(conn, u, request)
@@ -943,11 +1012,16 @@ async def devices_page(request: Request):
             """SELECT * FROM ft_devices WHERE family_id = ANY($1::bigint[])
                OR ($2 AND family_id IS NULL) ORDER BY hostname""", fams, u.admin)
         families = await db.list_families(conn, None if u.admin else fams)
+        fam_names = {f["id"]: f["name"] for f in families}
+        devs, listing = paginate(
+            devs, lambda d: (d["hostname"], d["last_user"], d["last_ip"], d["ext_ip"],
+                             d["last_place"], d["last_operator"], fam_names.get(d["family_id"])),
+            q, number, per_page, "/devices")
         from .dist import devices_extra
         extra = await devices_extra(conn, u, fams)
         extra["install_families"] = [f for f in families if f["id"] in fams]
     return page(request, "devices.html", u, devices=devs, families=families,
-                fam_names={f["id"]: f["name"] for f in families}, now=datetime.now(timezone.utc),
+                fam_names=fam_names, now=datetime.now(timezone.utc), listing=listing,
                 **extra)
 
 
@@ -1053,7 +1127,7 @@ async def osmand_devices_all(request: Request, family_id: int = Form(...), csrf:
 @router.post("/devices/{dev_id}")
 async def device_save(request: Request, dev_id: UUID, mode: str = Form("control"),
                       lost: str = Form(""), lost_lock: str = Form(""), lost_message: str = Form(""),
-                      family_id: str = Form(""), csrf: str = Form("")):
+                      family_id: str = Form(""), csrf: str = Form(""), ret: str = Form("")):
     u = need_parent(request)
     auth.check_csrf(request, u, csrf)
     mode = mode if mode in ("control", "track") else "control"
@@ -1067,17 +1141,18 @@ async def device_save(request: Request, dev_id: UUID, mode: str = Form("control"
                family_id = $6 WHERE id = $1""",
             dev_id, mode, lost == "1", lost_lock == "1", lost_message.strip()[:500], fid)
     locator._linked.pop(dev["hostname"], None)     # другая семья — другие пользователи Traccar
-    return back("/devices", ok="Сохранено")
+    return back(list_return(ret, "/devices", "/devices"), ok="Сохранено")
 
 
 @router.post("/devices/{dev_id}/delete")
-async def device_delete(request: Request, dev_id: UUID, csrf: str = Form("")):
+async def device_delete(request: Request, dev_id: UUID, csrf: str = Form(""), ret: str = Form("")):
     u = need_parent(request)
     auth.check_csrf(request, u, csrf)
     async with request.app.state.pool.acquire() as conn:
         await device_access(conn, u, dev_id)
         await conn.execute("DELETE FROM ft_devices WHERE id = $1", dev_id)
-    return back("/devices", ok="Удалено. Агент на компьютере зарегистрируется заново при следующем запуске")
+    return back(list_return(ret, "/devices", "/devices"),
+                ok="Удалено. Агент на компьютере зарегистрируется заново при следующем запуске")
 
 
 # ---------- запросы времени ----------

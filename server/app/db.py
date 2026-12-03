@@ -112,7 +112,7 @@ async def list_children(conn, enabled_only: bool = False, families: list[int] | 
     if families is not None:
         args.append(families)
         q += " AND family_id = ANY($1::bigint[])"
-    return await conn.fetch(q + " ORDER BY display_name", *args)
+    return await conn.fetch(q + " ORDER BY display_name, username", *args)
 
 
 async def get_child(conn, username: str):
@@ -209,14 +209,18 @@ async def child_status(conn, username: str, now_local: datetime) -> dict:
     counted, free = await usage(conn, username, day)
     st = policy.compute_status(rule, bonus, counted, now_local)
     st.update(day=day, rule=rule, bonus_minutes=bonus, free_seconds=free, rules=rules,
-              lock_until=None, lock_message="", lock_by="")
+              lock_until=None, lock_message="", lock_by="", admin_access_until=None, admin_access_by="")
     lk = await conn.fetchrow(
-        "SELECT lock_until, lock_message, lock_by FROM ft_children WHERE username = $1", username)
+        """SELECT lock_until, lock_message, lock_by, enabled, admin_access_until, admin_access_by
+           FROM ft_children WHERE username = $1""", username)
     if lk and lk["lock_until"] and lk["lock_until"] > now_local:
         # блокировка «прямо сейчас»: сильнее лимита, окна и правил
         st.update(mode="blocked", reason="manual",
                   lock_until=lk["lock_until"].astimezone(now_local.tzinfo),
                   lock_message=lk["lock_message"], lock_by=lk["lock_by"])
+    if lk and lk["enabled"] and lk["admin_access_until"] and lk["admin_access_until"] > now_local:
+        st.update(admin_access_until=lk["admin_access_until"].astimezone(now_local.tzinfo),
+                  admin_access_by=lk["admin_access_by"])
     return st
 
 

@@ -1,6 +1,8 @@
 {% extends "base.html" %}
+{% import "_macros.html" as m with context %}
 {% block content %}
 <h1>Компьютеры</h1>
+{{ m.list_filter(listing, 'Имя компьютера, пользователь или IP') }}
 {% for d in devices %}
 <div class="card">
   <div class="spread">
@@ -22,6 +24,7 @@
   </div>
   <form method="post" action="/devices/{{ d.id }}" style="margin-top: 10px">
     <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input type="hidden" name="ret" value="{{ listing.current }}">
     <div class="row">
       <select name="mode">
         <option value="control" {{ 'selected' if d.mode == 'control' }}>контроль времени и локация</option>
@@ -39,13 +42,16 @@
     <div class="row"><button>Сохранить</button></div>
   </form>
   <form method="post" action="/devices/{{ d.id }}/delete" onsubmit="return confirm('Удалить компьютер из списка?')" style="margin-top: 8px">
+    <input type="hidden" name="ret" value="{{ listing.current }}">
     <input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="danger">Удалить</button>
   </form>
 </div>
 {% else %}
+{% if listing.q %}<div class="card muted">Компьютеры по этому запросу не найдены.</div>{% else %}
 <div class="card muted">Компьютеров пока нет. {% if user.admin %}Установите агент — компьютер появится здесь после первого выхода на связь.{% else %}Компьютер появится здесь, когда на нём с установленным агентом войдёт ваш ребёнок или администратор привяжет его к вашей семье.{% endif %}</div>
+{% endif %}
 {% endfor %}
-
+{{ m.pagination(listing) }}
 
 <div class="card" id="install">
   <h2>Установить на компьютер вне домена</h2>

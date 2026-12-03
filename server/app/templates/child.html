@@ -2,18 +2,27 @@
 {% import "_macros.html" as m with context %}
 {% block content %}
 <div class="spread"><h1>{{ child.display_name }} <span class="muted small">{{ child.username }}</span></h1></div>
-{% include "_stats.html" %}
 
 <div class="card">
-  <h2>Заблокировать сейчас</h2>
-  {% if st.reason == 'manual' %}<p>Компьютер заблокирован до <b>{{ fmt_time(st.lock_until.time()) }}</b>{% if st.lock_until.date() != today %} завтра{% endif %}{% if st.lock_by %} ({{ st.lock_by }}){% endif %}.{% if st.lock_message %} Сообщение: «{{ st.lock_message }}».{% endif %}</p>{% endif %}
+  <h2>Блокировка</h2>
+  {% if st.lock_until and not st.admin_access_until %}<p>Компьютер заблокирован до <b>{{ fmt_time(st.lock_until.time()) }}</b>{% if st.lock_until.date() != today %} завтра{% endif %}{% if st.lock_by %} ({{ st.lock_by }}){% endif %}.{% if st.lock_message %} Сообщение: «{{ st.lock_message }}».{% endif %}</p>{% endif %}
   {{ m.lock_form(child, st, '/child/' ~ child.username, full=True) }}
   <p class="hint">Экран блокируется в течение минуты на любом компьютере, где {{ child.display_name }} вошёл в Windows, и при каждом новом входе. В выбранное время блокировка снимается сама, в том числе без связи с сервером. Пустое сообщение — текст «блокировки» из настроек семьи, {block_to} в нём — время снятия.</p>
 </div>
 
+{% if user.admin and child.enabled %}
+<div class="card">
+  <h2>Временный административный доступ</h2>
+  {% if st.admin_access_until %}<p>Открыт до <b>{{ st.admin_access_until.strftime('%d.%m %H:%M') }}</b> ({{ st.admin_access_by }}).</p>{% endif %}
+  {{ m.admin_access_form(child, st, '/child/' ~ child.username) }}
+  <p class="hint">Агент 1.5.0 или новее в течение минуты приостановит контроль этой учётной записи Windows. Войдите в сеанс обычным способом. На время доступа учёт активности приостанавливается. По истечении срока ограничения действуют снова.</p>
+</div>
+{% endif %}
+
 <div class="card">
   <h2>Время сегодня</h2>
-  <form method="post" action="/child/{{ child.username }}/bonus" class="row">
+  {{ m.time_actions(child, stop, '/child/' ~ child.username) }}
+  <form method="post" action="/child/{{ child.username }}/bonus" class="row" style="margin-top: 10px">
     <input type="hidden" name="csrf" value="{{ user.csrf }}">
     <input type="number" name="minutes" value="30" step="5" min="-1440" max="1440"> мин
     <input type="text" name="reason" placeholder="за что (необязательно)" style="flex: 1; min-width: 160px">
@@ -21,6 +30,8 @@
   </form>
   <p class="hint">Отрицательное число — убрать время. Действует только сегодня.</p>
 </div>
+
+{% include "_stats.html" %}
 
 <div class="card">
   <h2>Правила по дням</h2>
