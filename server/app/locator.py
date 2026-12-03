@@ -309,25 +309,39 @@ async def operator(http, cfg, conn, ip: str) -> str:
     ip = public_ip(ip)
     if not ip or not cfg.operator_url:
         return ""
-    row = await conn.fetchrow("SELECT operator, fetched_at FROM ft_ip_operator WHERE ip = $1", ip)
+    lookup_source = hashlib.sha256(cfg.operator_url.encode()).hexdigest()
+    row = await conn.fetchrow(
+        "SELECT operator, fetched_at, lookup_source FROM ft_ip_operator WHERE ip = $1", ip
+    )
     now = datetime.now(timezone.utc)
-    if row and now - row["fetched_at"] < (OPERATOR_TTL if row["operator"] else OPERATOR_FAIL_TTL):
-        return row["operator"]
+    if row:
+        age = now - row["fetched_at"]
+        if row["operator"] and age < OPERATOR_TTL:
+            return row["operator"]
+        if not row["operator"] and row["lookup_source"] == lookup_source and age < OPERATOR_FAIL_TTL:
+            return ""
     name = ""
     try:
         r = await http.get(cfg.operator_url.replace("{ip}", ip), timeout=5,
                            headers={"User-Agent": "familytime/1.0"})
-        d = r.json() if r.status_code == 200 else {}
-        if isinstance(d, dict) and d.get("status") != "fail" and d.get("success") is not False:
-            name = operator_name(d)
+        if r.status_code == 200:
+            d = r.json()
+            if isinstance(d, dict) and d.get("status") != "fail" and d.get("success") is not False:
+                name = operator_name(d)
+            if not name:
+                log.info("оператор для %s: служба вернула ответ без названия оператора", ip)
+        else:
+            log.warning("оператор для %s: служба вернула HTTP %s", ip, r.status_code)
     except (httpx.HTTPError, ValueError) as e:
-        log.info("оператор для %s: %s", ip, e)
+        log.info("оператор для %s: %s", ip, type(e).__name__)
     if not name and row and row["operator"]:
         name = row["operator"]                     # служба не ответила — прежнее значение
     await conn.execute(
-        """INSERT INTO ft_ip_operator (ip, operator, fetched_at) VALUES ($1, $2, $3)
-           ON CONFLICT (ip) DO UPDATE SET operator = EXCLUDED.operator, fetched_at = EXCLUDED.fetched_at""",
-        ip, name, now)
+        """INSERT INTO ft_ip_operator (ip, operator, fetched_at, lookup_source) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (ip) DO UPDATE SET operator = EXCLUDED.operator, fetched_at = EXCLUDED.fetched_at,
+                                         lookup_source = EXCLUDED.lookup_source
+           WHERE EXCLUDED.operator <> '' OR ft_ip_operator.operator = ''""",
+        ip, name, now, lookup_source)
     return name
 
 

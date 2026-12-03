@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS ft_ip_operator (
     operator   text NOT NULL DEFAULT '',
     fetched_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE ft_ip_operator ADD COLUMN IF NOT EXISTS lookup_source text NOT NULL DEFAULT '';
 ALTER TABLE ft_devices ADD COLUMN IF NOT EXISTS last_operator text NOT NULL DEFAULT '';
 
 -- 1.6: устройства семьи — на карту её пользователей Traccar

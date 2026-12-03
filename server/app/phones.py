@@ -164,8 +164,8 @@ def set_ip(query: str, body: bytes, content_type: str, ip: str,
     в атрибут ip адрес соединения (здесь это был бы адрес FamilyTime или шлюза Docker), а
     заголовки X-Forwarded-For для точек не читает. JSON → location.extras.ip, параметры в
     адресе → &ip=, иначе form-тело → &ip= (тело Traccar читает, только если в адресе
-    параметров нет). Присланный клиентом ip перезаписывается. extra — ещё атрибуты
-    (operator), так же."""
+    параметров нет). Присланный клиентом ip перезаписывается. Атрибуты extip и operator
+    передаются тем же способом."""
     attrs = {k: v for k, v in {"ip": ip, **(extra or {})}.items() if v}
     if not attrs:
         return query, body
@@ -232,7 +232,7 @@ async def refine_vpn(http, cfg, conn, settings: dict, local: str, ext: str) -> d
 
 async def _handle(request: Request) -> Response:
     """Каждая точка обогащается: место (телефон — «Известные адреса» по адресу, с которого он
-    пришёл; VPN — по localip/extip, затем Яндекс и GeoIP), ip, operator. Устройство семьи
+    пришёл; VPN — по localip/extip, затем Яндекс и GeoIP), ip, extip, operator. Устройство семьи
     показывается на карте её пользователей Traccar. Группа (vpn / mobile, из семьи или по
     умолчанию) назначается один раз. Сами устройства телефонов и VPN FamilyTime в Traccar не
     создаёт — их заводят вручную."""
@@ -246,8 +246,9 @@ async def _handle(request: Request) -> Response:
     device = str(params.get("id") or params.get("deviceid") or "").strip()
     point = parse_point(parse_qs(query), body, ctype)
     reported_ext = str(params.get("extip") or "")
-    ext = locator.public_ip(reported_ext)
+    reported_ip = locator.public_ip(reported_ext)
     public_peer = locator.public_ip(ip)
+    ext_ip = public_peer or reported_ip
     attr_ip, fix, op, vpn, fams = ip, None, "", False, []
     try:
         async with request.app.state.pool.acquire() as conn:
@@ -259,14 +260,13 @@ async def _handle(request: Request) -> Response:
             vpn = is_vpn(device, settings.get("vpn_prefixes"))
             if vpn:
                 # Для VPN адрес подключения к FamilyTime принадлежит шлюзу.
-                attr_ip = ext or ip
+                ext_ip, attr_ip = reported_ip, reported_ip or ip
             if device:
-                operator_ip = (ext or public_peer) if vpn else (public_peer or ext)
-                op = await locator.operator(http, cfg, conn, operator_ip)
+                op = await locator.operator(http, cfg, conn, ext_ip or public_peer)
             if point:
                 if vpn:
                     fix = await refine_vpn(http, cfg, conn, settings,
-                                           str(params.get("localip") or ""), ext)
+                                           str(params.get("localip") or ""), ext_ip)
                 else:
                     fix = refine_phone(settings, ip)
             if point and device:
@@ -292,7 +292,7 @@ async def _handle(request: Request) -> Response:
         acc = locator.traccar_accuracy(fix.get("source", "known-ip"), fix["accuracy"], fix["place"])
         query, body = rewrite(query, body, ctype, fix["lat"], fix["lon"], acc,
                               fix["place"], fix.get("source", "known-ip"))
-    query, body = set_ip(query, body, ctype, attr_ip, {"operator": op})
+    query, body = set_ip(query, body, ctype, attr_ip, {"extip": ext_ip, "operator": op})
     target = cfg.osmand_forward_url or cfg.traccar_osmand_url
     if not target:
         return Response(status_code=503)
