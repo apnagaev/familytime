@@ -1,10 +1,8 @@
 """Приём точек Traccar Client (протокол OsmAnd).
 
-Телефон шлёт точки на https://<портал>/osmand — FamilyTime пересылает запрос в Traccar
-(метод, параметры, тело). Если телефон есть в списке «Телефоны» общих настроек и пришёл
-с известного адреса (таблица «Известные адреса», как у компьютеров), координаты точки
-заменяются местом из таблицы — с разбросом в пределах её точности, как у ноутбуков.
-Остальные точки уходят без изменений.
+Телефон шлёт точки на https://<портал>/osmand — FamilyTime дописывает адрес и оператора
+и пересылает запрос в Traccar. Для адресов из таблицы «Известные адреса» координаты
+заменяются местом из таблицы с разбросом в пределах её точности, как у ноутбуков.
 
 С 1.8 обогащаются все устройства; устройства семей (ft_family_traccar) ещё и показываются
 на карте её пользователей Traccar. Устройства VPN (префикс из списка «VPN», например wg- от vpngeo)
@@ -216,24 +214,20 @@ def refine_phone(settings: dict, ip: str) -> dict | None:
             "source": "known-ip"}
 
 
-async def refine_vpn(request: Request, settings: dict, point: dict | None, params: dict,
-                     ip: str) -> tuple[dict | None, str]:
+async def refine_vpn(http, cfg, conn, settings: dict, local: str, ext: str) -> dict | None:
     """Пир VPN (vpngeo): соединение приходит с сервера WireGuard, поэтому сеть берётся из
     параметров точки — localip (адрес в туннеле) и extip (внешний адрес подключения).
     Место: «Известные адреса» (самая узкая подсеть из обоих) → Яндекс Локатор по extip
     (кеш месяц) → служба GeoIP. Своё смещение отправителя игнорируется, разброс — как у
-    компьютеров FamilyTime. Возвращает новое место (или None) и внешний адрес."""
-    ext = locator.public_ip(str(params.get("extip") or ""))
-    local = str(params.get("localip") or "").strip()
+    компьютеров FamilyTime."""
     fix = locator.match_known(settings.get("ip_locations", []), local, ext)
-    async with request.app.state.pool.acquire() as conn:
-        if not fix and ext:
-            fix = await locator.ip_location(request.app.state.http, request.app.state.cfg, conn, ext)
+    if not fix and ext:
+        fix = await locator.ip_location(http, cfg, conn, ext)
     if not fix:
-        return None, ext
+        return None
     lat, lon = _spread(settings, fix)
     return {"lat": lat, "lon": lon, "accuracy": fix.accuracy or locator.GEOIP_ACCURACY,
-            "place": fix.place, "source": fix.source}, ext
+            "place": fix.place, "source": fix.source}
 
 
 async def _handle(request: Request) -> Response:
@@ -251,6 +245,9 @@ async def _handle(request: Request) -> Response:
     params = point_params(query, body, ctype)
     device = str(params.get("id") or params.get("deviceid") or "").strip()
     point = parse_point(parse_qs(query), body, ctype)
+    reported_ext = str(params.get("extip") or "")
+    ext = locator.public_ip(reported_ext)
+    public_peer = locator.public_ip(ip)
     attr_ip, fix, op, vpn, fams = ip, None, "", False, []
     try:
         async with request.app.state.pool.acquire() as conn:
@@ -260,15 +257,20 @@ async def _handle(request: Request) -> Response:
                     "SELECT family_id FROM ft_family_traccar WHERE unique_id = $1 ORDER BY added_at",
                     device.lower())]
             vpn = is_vpn(device, settings.get("vpn_prefixes"))
+            if vpn:
+                # Для VPN адрес подключения к FamilyTime принадлежит шлюзу.
+                attr_ip = ext or ip
+            if device:
+                operator_ip = (ext or public_peer) if vpn else (public_peer or ext)
+                op = await locator.operator(http, cfg, conn, operator_ip)
             if point:
                 if vpn:
-                    fix, ext = await refine_vpn(request, settings, point, params, ip)
-                    attr_ip = ext or ip
+                    fix = await refine_vpn(http, cfg, conn, settings,
+                                           str(params.get("localip") or ""), ext)
                 else:
                     fix = refine_phone(settings, ip)
-                op = await locator.operator(http, cfg, conn, attr_ip)
             if point and device:
-                await _journal(conn, (str(params.get("extip") or "") if vpn else "") or ip, device,
+                await _journal(conn, (reported_ext if vpn else "") or ip, device,
                                point, (fix["place"] or fix["source"]) if fix else "")
                 group = await locator.group_for(conn, settings, fams[0] if fams else None,
                                                 "vpn" if vpn else "mobile")

@@ -40,14 +40,14 @@ def env():
         calls.append(req)
         if req.url.host == "traccar":
             return httpx.Response(200, text="ok")
-        if req.url.host == "ip-api.com" and "isp" in str(req.url):
+        if req.url.host == "ipwho.is":
             ip = req.url.path.rsplit("/", 1)[-1]
             if ip == "95.31.1.20":
-                return httpx.Response(200, json={"status": "success", "isp": "Test Telecom",
-                                                 "org": "Org", "as": "AS1 X"})
+                return httpx.Response(200, json={"success": True, "connection": {
+                    "isp": "Test Telecom", "org": "Org"}})
             if ip == "8.8.4.4":
-                return httpx.Response(200, json={"status": "success", "as": "AS15169 Google LLC"})
-            return httpx.Response(200, json={"status": "fail"})
+                return httpx.Response(200, json={"success": True, "connection": {"org": "Google LLC"}})
+            return httpx.Response(200, json={"success": False, "message": "Lookup failed"})
         return httpx.Response(404)
 
     cfg = Config(database_url=DSN, public_url="https://kids.example.com", session_secret="s" * 32,
@@ -689,26 +689,49 @@ def test_operator_attribute(env):
     c.post("/api/agent/location", headers={**h, "X-Real-IP": "10.20.30.5"},
            json={"wifi": [], "session": "active", "ext_ip": "95.31.1.20"})
     assert osm().url.params["operator"] == "Test Telecom"
+    assert osm().url.params["extip"] == "95.31.1.20"
     assert "Test Telecom" in c.get("/devices").text
     # второй раз — из кеша, без запроса к службе
-    n = len([x for x in calls if x.url.host == "ip-api.com"])
+    n = len([x for x in calls if x.url.host == "ipwho.is"])
+    assert n == 1
     c.post("/api/agent/location", headers={**h, "X-Real-IP": "10.20.30.5"},
            json={"wifi": [], "session": "active", "ext_ip": "95.31.1.20"})
-    assert len([x for x in calls if x.url.host == "ip-api.com"]) == n
+    assert len([x for x in calls if x.url.host == "ipwho.is"]) == n
     # нет внешнего адреса — нет operator
     c.post("/api/agent/location", headers={**h, "X-Real-IP": "10.20.30.5"},
            json={"wifi": [], "session": "active"})
-    assert "operator" not in osm().url.params
-    # телефон семьи: GET и JSON; только «as» — без номера автономной системы
+    assert "operator" not in osm().url.params and "extip" not in osm().url.params
+    # Агент без собственного адреса использует публичный X-Real-IP.
+    c.post("/api/agent/location", headers={**h, "X-Real-IP": "::ffff:95.31.1.20"},
+           json={"wifi": [], "session": "active", "ext_geo": {"lat": 1, "lon": 2}})
+    assert osm().url.params["operator"] == "Test Telecom"
+    assert osm().url.params["extip"] == "95.31.1.20"
+    # Телефон вне «Известных адресов»: GET и JSON сохраняют исходные координаты.
     family_device("ph")
     c.get("/osmand?id=ph&lat=1&lon=2", headers={"X-Real-IP": "95.31.1.20"})
-    assert osm().url.params["operator"] == "Test Telecom"
+    q = osm().url.params
+    assert (q["lat"], q["lon"], q["operator"]) == ("1", "2", "Test Telecom")
+    assert "source" not in q
     body = {"device_id": "ph", "location": {"coords": {"latitude": 1, "longitude": 2}}}
     c.post("/osmand", json=body, headers={"X-Real-IP": "8.8.4.4"})
-    assert json.loads(osm().content)["location"]["extras"] == {"ip": "8.8.4.4", "operator": "Google LLC"}
+    loc = json.loads(osm().content)["location"]
+    assert loc["coords"] == body["location"]["coords"]
+    assert loc["extras"] == {"ip": "8.8.4.4", "operator": "Google LLC"}
+    # Пакет без координат: за внутренним прокси оператор берётся по переданному extip.
+    body = {"device_id": "ph", "location": {"timestamp": "2026-11-15T10:00:00Z",
+                                           "extras": {"extip": "8.8.4.4"}}}
+    c.post("/osmand", json=body, headers={"X-Real-IP": "10.20.40.5"})
+    loc = json.loads(osm().content)["location"]
+    assert "coords" not in loc
+    assert loc["extras"] == {"ip": "10.20.40.5", "extip": "8.8.4.4", "operator": "Google LLC"}
     # служба не знает адрес — атрибута нет, точка уходит
     c.get("/osmand?id=ph&lat=1&lon=2", headers={"X-Real-IP": "1.2.3.4"})
     assert "operator" not in osm().url.params and osm().url.params["ip"] == "1.2.3.4"
+
+
+def test_legacy_operator_response():
+    assert locator.operator_name({"isp": "Test Telecom", "org": "Org"}) == "Test Telecom"
+    assert locator.operator_name({"as": "AS15169 Google LLC"}) == "Google LLC"
 
 
 def test_traccar_accuracy_for_ip_locations():

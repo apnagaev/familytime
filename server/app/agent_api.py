@@ -103,7 +103,7 @@ class ExtGeo(BaseModel):
 
 class LocationIn(BaseModel):
     wifi: list[WifiAP] = Field(default_factory=list, max_length=100)
-    ext_ip: str = ""                        # внешний адрес, который агент узнал сам (ip-api.com)
+    ext_ip: str = ""                        # внешний адрес, который агент узнал сам
     ext_geo: ExtGeo | None = None           # место по этому адресу от той же службы
     ssid: str = ""
     battery: int | None = None
@@ -450,13 +450,13 @@ async def agent_lists(request: Request, body: ListsIn | None = None, dev=Depends
 async def location(body: LocationIn, request: Request, dev=Depends(current_device)):
     cfg = request.app.state.cfg
     ip = client_ip(request)
+    ext_ip = locator.public_ip(body.ext_ip) or locator.public_ip(ip)
     now = datetime.now(timezone.utc)
     async with request.app.state.pool.acquire() as conn:
         settings = await db.get_settings(conn)
         fix, sig = await locator.resolve(request.app.state.http, cfg, conn, settings, dev,
-                                         body.wifi, ip, body.ext_ip, body.ext_geo)
-        ext_ip = locator.public_ip(body.ext_ip) or locator.public_ip(ip)
-        op = await locator.operator(request.app.state.http, cfg, conn, ext_ip) if ext_ip else ""
+                                         body.wifi, ip, ext_ip, body.ext_geo)
+        op = await locator.operator(request.app.state.http, cfg, conn, ext_ip)
         await conn.execute("UPDATE ft_devices SET last_operator = $2 WHERE id = $1", dev["id"], op)
         if fix:
             # повторно использованное место не продлевает свой срок: last_fix_at не трогаем
@@ -490,7 +490,7 @@ async def location(body: LocationIn, request: Request, dev=Depends(current_devic
                 await locator.link_device(request.app.state.http, cfg, conn, dev["hostname"],
                                           viewers)
             sent = await locator.send_osmand(
-                request.app.state.http, cfg, dev, fix, body, ip, now,
+                request.app.state.http, cfg, dev, fix, body, ip, ext_ip, now,
                 spread=bool(settings.get("jitter", True)), operator=op)
     loc = settings["location"]
     interval = loc["lost_interval_minutes"] if dev["lost"] else loc["interval_minutes"]
