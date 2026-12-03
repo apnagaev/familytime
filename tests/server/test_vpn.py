@@ -164,7 +164,7 @@ def test_vpn_points_by_extip_localip(env):
     q = osm(calls).url.params
     assert (q["lat"], q["lon"], q["accuracy"], q["source"], q["place"]) == \
         ("55.750000", "37.610000", "5", "known-ip", "home-lan")
-    assert q["ip"] == "95.31.1.20" and q["operator"] == "VPN ISP"
+    assert q["ip"] == q["extip"] == "95.31.1.20" and q["operator"] == "VPN ISP"
     assert q.get_list("source") == ["known-ip"] and q.get_list("place") == ["home-lan"]
     # самая узкая подсеть из обоих адресов
     c.get("/osmand?id=wg-ap_ph&lat=1&lon=1&extip=95.31.7.19&localip=10.20.30.70", headers=wg)

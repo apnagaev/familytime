@@ -47,6 +47,10 @@ def env():
                     "isp": "Test Telecom", "org": "Org"}})
             if ip == "8.8.4.4":
                 return httpx.Response(200, json={"success": True, "connection": {"org": "Google LLC"}})
+            if ip == "1.2.3.4":
+                if req.url.params.get("test") == "alternate":
+                    return httpx.Response(200, json={"success": True, "connection": {"isp": "Alternate ISP"}})
+                return httpx.Response(429)
             return httpx.Response(200, json={"success": False, "message": "Lookup failed"})
         return httpx.Response(404)
 
@@ -260,6 +264,7 @@ def test_traccar_client_points(env):
     assert (q["id"], q["lat"], q["lon"], q["accuracy"], q["source"], q["place"], q["batt"],
             q["timestamp"]) == ("my-phone", "55.750000", "37.610000", "40", "known-ip", "Дом", "50", "1")
     assert q["ip"] == "10.20.30.50"
+    assert "extip" not in q
     # JSON (новый Traccar Client) с внешнего известного адреса
     body = {"device_id": "my-phone", "location": {"timestamp": "2026-11-15T10:00:00Z",
             "coords": {"latitude": 55.9, "longitude": 37.9, "accuracy": 12}}}
@@ -267,12 +272,17 @@ def test_traccar_client_points(env):
     j = json.loads(last().content)
     assert j["location"]["coords"] == {"latitude": 55.7, "longitude": 37.5, "accuracy": 100}
     assert j["location"]["extras"] == {"source": "known-ip", "place": "Дача", "ip": "95.31.1.20",
-                                       "operator": "Test Telecom"}
+                                       "extip": "95.31.1.20", "operator": "Test Telecom"}
     # форма
     c.post("/osmand", data={"id": "my-phone", "lat": "1", "lon": "2", "accuracy": "5"},
            headers={"X-Real-IP": "10.20.30.7"})
     assert "lat=55.750000" in last().content.decode() and "ip=10.20.30.7" in last().content.decode()
     assert "ip" not in last().url.params
+    c.post("/osmand", data={"id": "my-phone", "lat": "1", "lon": "2", "accuracy": "5"},
+           headers={"X-Real-IP": "8.8.4.4"})
+    form = httpx.QueryParams(last().content.decode())
+    assert (form["lat"], form["lon"], form["accuracy"]) == ("1", "2", "5")
+    assert form["ip"] == form["extip"] == "8.8.4.4" and form["operator"] == "Google LLC"
     # присланный телефоном ip заменяется настоящим, у чужих телефонов тоже
     c.get("/osmand?id=other&lat=1&lon=2&ip=1.1.1.1", headers={"X-Real-IP": "95.31.1.21"})
     assert last().url.params.get_list("ip") == ["95.31.1.21"]
@@ -710,13 +720,15 @@ def test_operator_attribute(env):
     family_device("ph")
     c.get("/osmand?id=ph&lat=1&lon=2", headers={"X-Real-IP": "95.31.1.20"})
     q = osm().url.params
-    assert (q["lat"], q["lon"], q["operator"]) == ("1", "2", "Test Telecom")
+    assert (q["lat"], q["lon"], q["extip"], q["operator"]) == ("1", "2", "95.31.1.20", "Test Telecom")
     assert "source" not in q
+    # Неудачный ответ в старом кеше не мешает повторить поиск.
+    run_sql("INSERT INTO ft_ip_operator (ip) VALUES ('8.8.4.4')")
     body = {"device_id": "ph", "location": {"coords": {"latitude": 1, "longitude": 2}}}
     c.post("/osmand", json=body, headers={"X-Real-IP": "8.8.4.4"})
     loc = json.loads(osm().content)["location"]
     assert loc["coords"] == body["location"]["coords"]
-    assert loc["extras"] == {"ip": "8.8.4.4", "operator": "Google LLC"}
+    assert loc["extras"] == {"ip": "8.8.4.4", "extip": "8.8.4.4", "operator": "Google LLC"}
     # Пакет без координат: за внутренним прокси оператор берётся по переданному extip.
     body = {"device_id": "ph", "location": {"timestamp": "2026-11-15T10:00:00Z",
                                            "extras": {"extip": "8.8.4.4"}}}
@@ -724,9 +736,17 @@ def test_operator_attribute(env):
     loc = json.loads(osm().content)["location"]
     assert "coords" not in loc
     assert loc["extras"] == {"ip": "10.20.40.5", "extip": "8.8.4.4", "operator": "Google LLC"}
-    # служба не знает адрес — атрибута нет, точка уходит
+    # служба ограничила запросы — точка уходит с extip, неудачный результат кешируется
+    n = len([x for x in calls if x.url.host == "ipwho.is"])
     c.get("/osmand?id=ph&lat=1&lon=2", headers={"X-Real-IP": "1.2.3.4"})
-    assert "operator" not in osm().url.params and osm().url.params["ip"] == "1.2.3.4"
+    c.get("/osmand?id=ph&lat=1&lon=2", headers={"X-Real-IP": "1.2.3.4"})
+    q = osm().url.params
+    assert "operator" not in q and q["ip"] == q["extip"] == "1.2.3.4"
+    assert len([x for x in calls if x.url.host == "ipwho.is"]) == n + 1
+    c.app.state.cfg.operator_url += "&test=alternate"
+    c.get("/osmand?id=ph&lat=1&lon=2", headers={"X-Real-IP": "1.2.3.4"})
+    assert len([x for x in calls if x.url.host == "ipwho.is"]) == n + 2
+    assert osm().url.params["operator"] == "Alternate ISP"
 
 
 def test_legacy_operator_response():
