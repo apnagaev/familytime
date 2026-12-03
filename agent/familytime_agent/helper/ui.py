@@ -31,6 +31,10 @@ class UI:
                 pass
             setattr(self, attr, None)
 
+    def clear_notices(self) -> None:
+        self._close("modal")
+        self._close("toast")
+
     def show_toast(self, text: str, color: str = WARN, seconds: int = 12) -> None:
         self._close("toast")
         w = tk.Toplevel(self.root)

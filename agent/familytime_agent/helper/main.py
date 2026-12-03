@@ -134,6 +134,8 @@ class Helper:
 
     def apply(self, d: dict) -> None:
         now = time.time()
+        if d.get("mode") == "admin_access":
+            self.ui.clear_notices()
         n = d.get("notify")
         if n and n["id"] not in self.shown and n.get("expires", 0) > now:
             self.shown.add(n["id"])

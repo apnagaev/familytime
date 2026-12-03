@@ -1,5 +1,6 @@
 {% macro status_pill(st) -%}
-  {%- if st.mode == 'blocked' and st.reason == 'manual' -%}<span class="pill bad">заблокирован до {{ fmt_time(st.lock_until.time()) }}</span>
+  {%- if st.admin_access_until -%}<span class="pill free">админ-доступ до {{ st.admin_access_until.strftime('%d.%m %H:%M') }}</span>
+  {%- elif st.mode == 'blocked' and st.reason == 'manual' -%}<span class="pill bad">заблокирован до {{ fmt_time(st.lock_until.time()) }}</span>
   {%- elif st.mode == 'blocked' -%}<span class="pill bad">компьютер заблокирован</span>
   {%- elif st.mode == 'restricted' and st.reason == 'window' -%}<span class="pill warn">только учёба: вне свободного времени</span>
   {%- elif st.mode == 'restricted' -%}<span class="pill bad">время закончилось, только учёба</span>
@@ -48,7 +49,7 @@
 {%- endmacro %}
 
 {% macro lock_form(child, st, ret, full=False) -%}
-  {% if st.reason == 'manual' %}
+  {% if st.lock_until and not st.admin_access_until %}
   <form class="inline" method="post" action="/child/{{ child.username }}/unlock">
     <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="{{ ret }}">
     <button>Разблокировать (до {{ fmt_time(st.lock_until.time()) }})</button>
@@ -56,10 +57,72 @@
   {% else %}
   <form class="inline" style="display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center" method="post" action="/child/{{ child.username }}/lock" onsubmit="return confirm('Заблокировать компьютер сейчас? Блокировка снимется сама в выбранное время.')">
     <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="{{ ret }}">
-    <select name="until" style="width: auto; min-width: 0">{% for k, label in LOCK_CHOICES.items() %}<option value="{{ k }}" {{ 'selected' if k == '60' }}>{{ label }}</option>{% endfor %}</select>
+    <select name="until" aria-label="Срок блокировки">{% for k, label in LOCK_CHOICES.items() %}<option value="{{ k }}" {{ 'selected' if k == '60' }}>{{ label }}</option>{% endfor %}</select>
     {% if full %}<label class="small">или до <input type="time" name="at"></label>
     <input type="text" name="message" placeholder="сообщение на экране (необязательно)" style="flex: 1; min-width: 200px" maxlength="500">{% endif %}
     <button class="danger">Заблокировать</button>
   </form>
+  {% endif %}
+{%- endmacro %}
+
+{% macro time_actions(child, stop, ret) -%}
+  <div class="row">
+    {% for add in (15, 30, 60) %}
+    <form class="inline" method="post" action="/child/{{ child.username }}/bonus">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="{{ ret }}">
+      <input type="hidden" name="minutes" value="{{ add }}"><button class="ghost">+{{ add }} мин</button>
+    </form>
+    {% endfor %}
+    {% if stop %}
+    <form class="inline" method="post" action="/child/{{ child.username }}/bonus/{{ stop.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="{{ ret }}">
+      <button>Вернуть время ({{ -stop.minutes }} мин)</button>
+    </form>
+    {% else %}
+    <form class="inline" method="post" action="/child/{{ child.username }}/bonus" onsubmit="return confirm('Закончить время на сегодня? Отменить можно кнопкой «Вернуть время».')">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="{{ ret }}">
+      <input type="hidden" name="minutes" value="0"><button class="danger">Хватит на сегодня</button>
+    </form>
+    {% endif %}
+  </div>
+{%- endmacro %}
+
+{% macro admin_access_form(child, st, ret) -%}
+  {% if user.admin and child.enabled %}
+  <form class="row" method="post" action="/child/{{ child.username }}/admin-access">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ret" value="{{ ret }}">
+    {% if st.admin_access_until %}
+    <input type="hidden" name="until" value="stop">
+    <button class="ghost">Завершить админ-доступ</button>
+    {% else %}
+    <select name="until" aria-label="Срок административного доступа">
+      {% for k, label in LOCK_CHOICES.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}
+    </select>
+    <button class="ghost">Открыть админ-доступ</button>
+    {% endif %}
+  </form>
+  {% endif %}
+{%- endmacro %}
+
+{% macro list_filter(listing, placeholder) -%}
+  <form class="row list-filter" method="get" action="{{ listing.path }}" role="search">
+    <input type="search" name="q" value="{{ listing.q }}" aria-label="Поиск" placeholder="{{ placeholder }}" maxlength="100">
+    <label>На странице
+      <select name="per_page">
+        {% for size in PAGE_SIZES %}<option value="{{ size }}" {{ 'selected' if size == listing.per_page }}>{{ size }}</option>{% endfor %}
+      </select>
+    </label>
+    <button>Применить</button>
+    {% if listing.q %}<a href="{{ listing.path }}?per_page={{ listing.per_page }}">Сбросить поиск</a>{% endif %}
+  </form>
+{%- endmacro %}
+
+{% macro pagination(listing) -%}
+  {% if listing.total %}
+  <nav class="row pagination" aria-label="Страницы списка">
+    {% if listing.prev %}<a class="btn ghost" rel="prev" href="{{ listing.prev }}">Назад</a>{% endif %}
+    <span class="small muted">{{ listing.start }}–{{ listing.end }} из {{ listing.total }}{% if listing.pages > 1 %} · Страница {{ listing.number }} из {{ listing.pages }}{% endif %}</span>
+    {% if listing.next %}<a class="btn ghost" rel="next" href="{{ listing.next }}">Далее</a>{% endif %}
+  </nav>
   {% endif %}
 {%- endmacro %}
